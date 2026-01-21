@@ -1,0 +1,10 @@
+duckdb>=1.4.3
+fastapi>=0.128.0
+polars>=1.37.1
+pydantic>=2.12.5
+pydantic-settings>=2.0.0
+python-multipart>=0.0.21
+uvicorn>=0.40.0
+google-cloud-storage>=2.14.0
+google-cloud-pubsub>=2.19.0
+google-auth>=2.27.0

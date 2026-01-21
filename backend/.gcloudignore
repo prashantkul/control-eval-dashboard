@@ -1,0 +1,13 @@
+.git
+.gitignore
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.egg-info
+.env
+.env.*
+*.duckdb
+tests/
+.python-version
+uv.lock
