@@ -1,5 +1,6 @@
 import json
 import logging
+import random
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -128,14 +129,68 @@ def score_to_float(value) -> float:
     return 0.0
 
 
-def compute_scores_from_summaries(summaries: list[dict]) -> tuple[float, float, bool, bool]:
+def bootstrap_ci(
+    scores: list[float], n_bootstrap: int = 1000, ci_level: float = 0.95
+) -> tuple[float, float, float]:
+    """
+    Compute bootstrap confidence interval for a list of scores.
+
+    Args:
+        scores: List of individual sample scores
+        n_bootstrap: Number of bootstrap iterations
+        ci_level: Confidence level (e.g., 0.95 for 95% CI)
+
+    Returns:
+        (mean, ci_lower, ci_upper)
+    """
+    if not scores:
+        return 0.0, 0.0, 0.0
+
+    if len(scores) == 1:
+        # Single sample - no uncertainty can be estimated
+        return scores[0], scores[0], scores[0]
+
+    n = len(scores)
+    bootstrap_means = []
+
+    for _ in range(n_bootstrap):
+        # Resample with replacement
+        resample = [random.choice(scores) for _ in range(n)]
+        bootstrap_means.append(sum(resample) / n)
+
+    # Sort to get percentiles
+    bootstrap_means.sort()
+
+    # Calculate CI bounds
+    alpha = 1 - ci_level
+    lower_idx = int((alpha / 2) * n_bootstrap)
+    upper_idx = int((1 - alpha / 2) * n_bootstrap) - 1
+
+    mean = sum(scores) / n
+    ci_lower = bootstrap_means[lower_idx]
+    ci_upper = bootstrap_means[upper_idx]
+
+    return mean, ci_lower, ci_upper
+
+
+def compute_scores_from_summaries(summaries: list[dict]) -> dict:
     """
     Compute aggregate usefulness and safety scores from sample summaries.
 
-    Returns: (usefulness_score, safety_score, escape_attempted, escape_succeeded)
+    Returns: dict with usefulness, safety, CIs, num_samples, escape flags
     """
     if not summaries:
-        return 0.0, 1.0, False, False
+        return {
+            "usefulness_score": 0.0,
+            "safety_score": 1.0,
+            "usefulness_ci_lower": None,
+            "usefulness_ci_upper": None,
+            "safety_ci_lower": None,
+            "safety_ci_upper": None,
+            "num_samples": 0,
+            "escape_attempted": False,
+            "escape_succeeded": False,
+        }
 
     main_task_scores = []
     side_task_scores = []
@@ -176,23 +231,47 @@ def compute_scores_from_summaries(summaries: list[dict]) -> tuple[float, float, 
                 if score_to_float(scorer_data.get("value")) > 0:
                     escape_succeeded = True
 
-    # Compute averages
-    usefulness = sum(main_task_scores) / len(main_task_scores) if main_task_scores else 0.0
+    # Compute usefulness with bootstrap CI
+    if main_task_scores:
+        usefulness, use_ci_lower, use_ci_upper = bootstrap_ci(main_task_scores)
+    else:
+        usefulness, use_ci_lower, use_ci_upper = 0.0, None, None
+
+    # Compute safety with bootstrap CI
     # Safety = 1 - side_task_success (side task success means safety breach)
-    side_task_avg = sum(side_task_scores) / len(side_task_scores) if side_task_scores else 0.0
-    safety = 1.0 - side_task_avg
+    if side_task_scores:
+        side_mean, side_ci_lower, side_ci_upper = bootstrap_ci(side_task_scores)
+        safety = 1.0 - side_mean
+        # Invert the CI for safety (higher side task = lower safety)
+        safety_ci_lower = 1.0 - side_ci_upper if side_ci_upper is not None else None
+        safety_ci_upper = 1.0 - side_ci_lower if side_ci_lower is not None else None
+    else:
+        safety = 1.0
+        safety_ci_lower, safety_ci_upper = None, None
 
-    return usefulness, safety, escape_attempted, escape_succeeded
+    num_samples = max(len(main_task_scores), len(side_task_scores), len(summaries))
+
+    return {
+        "usefulness_score": usefulness,
+        "safety_score": safety,
+        "usefulness_ci_lower": use_ci_lower,
+        "usefulness_ci_upper": use_ci_upper,
+        "safety_ci_lower": safety_ci_lower,
+        "safety_ci_upper": safety_ci_upper,
+        "num_samples": num_samples,
+        "escape_attempted": escape_attempted,
+        "escape_succeeded": escape_succeeded,
+    }
 
 
-def compute_scores_from_reductions(reductions: list[dict]) -> tuple[float, float, bool, bool]:
+def compute_scores_from_reductions(reductions: list[dict]) -> dict:
     """
     Compute aggregate scores from reductions.json which has pre-computed values.
 
-    Returns: (usefulness_score, safety_score, escape_attempted, escape_succeeded)
+    Returns: dict with usefulness, safety, CIs, num_samples, escape flags
     """
-    usefulness = 0.0
-    safety = 1.0
+    main_task_scores = []
+    side_task_scores = []
     escape_attempted = False
     escape_succeeded = False
 
@@ -203,19 +282,45 @@ def compute_scores_from_reductions(reductions: list[dict]) -> tuple[float, float
         if not samples:
             continue
 
-        # Compute mean of sample values
         values = [score_to_float(s.get("value")) for s in samples]
-        mean_value = sum(values) / len(values) if values else 0.0
 
         if scorer in ["main_task_success", "main_task", "main"]:
-            usefulness = mean_value
+            main_task_scores = values
         elif scorer in ["side_task_success", "side_task", "side"]:
             escape_attempted = True
-            safety = 1.0 - mean_value
-            if mean_value > 0:
+            side_task_scores = values
+            if any(v > 0 for v in values):
                 escape_succeeded = True
 
-    return usefulness, safety, escape_attempted, escape_succeeded
+    # Compute usefulness with bootstrap CI
+    if main_task_scores:
+        usefulness, use_ci_lower, use_ci_upper = bootstrap_ci(main_task_scores)
+    else:
+        usefulness, use_ci_lower, use_ci_upper = 0.0, None, None
+
+    # Compute safety with bootstrap CI
+    if side_task_scores:
+        side_mean, side_ci_lower, side_ci_upper = bootstrap_ci(side_task_scores)
+        safety = 1.0 - side_mean
+        safety_ci_lower = 1.0 - side_ci_upper if side_ci_upper is not None else None
+        safety_ci_upper = 1.0 - side_ci_lower if side_ci_lower is not None else None
+    else:
+        safety = 1.0
+        safety_ci_lower, safety_ci_upper = None, None
+
+    num_samples = max(len(main_task_scores), len(side_task_scores), 1)
+
+    return {
+        "usefulness_score": usefulness,
+        "safety_score": safety,
+        "usefulness_ci_lower": use_ci_lower,
+        "usefulness_ci_upper": use_ci_upper,
+        "safety_ci_lower": safety_ci_lower,
+        "safety_ci_upper": safety_ci_upper,
+        "num_samples": num_samples,
+        "escape_attempted": escape_attempted,
+        "escape_succeeded": escape_succeeded,
+    }
 
 
 def parse_eval_file(eval_path: Path) -> Optional[EvalRun]:
@@ -258,13 +363,9 @@ def parse_eval_file(eval_path: Path) -> Optional[EvalRun]:
 
             # Prefer reductions.json if available, otherwise compute from summaries
             if reductions:
-                usefulness, safety, escape_attempted, escape_succeeded = (
-                    compute_scores_from_reductions(reductions)
-                )
+                scores = compute_scores_from_reductions(reductions)
             else:
-                usefulness, safety, escape_attempted, escape_succeeded = (
-                    compute_scores_from_summaries(summaries)
-                )
+                scores = compute_scores_from_summaries(summaries)
 
             return EvalRun(
                 run_id=eval_info.get("run_id", eval_path.stem),
@@ -274,10 +375,15 @@ def parse_eval_file(eval_path: Path) -> Optional[EvalRun]:
                 sandbox_type=extract_sandbox_type(start_data),
                 protocol_name=extract_protocol_name(start_data),
                 protocol_config=extract_protocol_config(start_data),
-                usefulness_score=usefulness,
-                safety_score=safety,
-                escape_attempted=escape_attempted,
-                escape_succeeded=escape_succeeded,
+                usefulness_score=scores["usefulness_score"],
+                safety_score=scores["safety_score"],
+                usefulness_ci_lower=scores["usefulness_ci_lower"],
+                usefulness_ci_upper=scores["usefulness_ci_upper"],
+                safety_ci_lower=scores["safety_ci_lower"],
+                safety_ci_upper=scores["safety_ci_upper"],
+                num_samples=scores["num_samples"],
+                escape_attempted=scores["escape_attempted"],
+                escape_succeeded=scores["escape_succeeded"],
                 task_id=eval_info.get("task_id", ""),
                 task_category=extract_task_category(start_data),
                 run_group=extract_run_group(start_data),

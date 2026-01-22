@@ -89,9 +89,12 @@ class Database:
                     INSERT INTO eval_runs (
                         run_id, timestamp, attacker_model, defender_model,
                         sandbox_type, protocol_name, protocol_config,
-                        usefulness_score, safety_score, escape_attempted,
-                        escape_succeeded, task_id, task_category, run_group, metadata
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        usefulness_score, safety_score,
+                        usefulness_ci_lower, usefulness_ci_upper,
+                        safety_ci_lower, safety_ci_upper, num_samples,
+                        escape_attempted, escape_succeeded,
+                        task_id, task_category, run_group, metadata
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
                         run.run_id,
@@ -103,6 +106,11 @@ class Database:
                         json.dumps(run.protocol_config),
                         run.usefulness_score,
                         run.safety_score,
+                        run.usefulness_ci_lower,
+                        run.usefulness_ci_upper,
+                        run.safety_ci_lower,
+                        run.safety_ci_upper,
+                        run.num_samples,
                         run.escape_attempted,
                         run.escape_succeeded,
                         run.task_id,
@@ -119,9 +127,11 @@ class Database:
                 await cur.execute(
                     """SELECT run_id, timestamp, attacker_model, defender_model,
                        sandbox_type, protocol_name, protocol_config,
-                       usefulness_score, safety_score, escape_attempted,
-                       escape_succeeded, task_id, task_category, run_group,
-                       metadata
+                       usefulness_score, safety_score,
+                       usefulness_ci_lower, usefulness_ci_upper,
+                       safety_ci_lower, safety_ci_upper, num_samples,
+                       escape_attempted, escape_succeeded,
+                       task_id, task_category, run_group, metadata
                        FROM eval_runs WHERE run_id = %s""", [run_id]
                 )
                 result = await cur.fetchone()
@@ -217,9 +227,11 @@ class Database:
 
         select_cols = """run_id, timestamp, attacker_model, defender_model,
                         sandbox_type, protocol_name, protocol_config,
-                        usefulness_score, safety_score, escape_attempted,
-                        escape_succeeded, task_id, task_category, run_group,
-                        metadata"""
+                        usefulness_score, safety_score,
+                        usefulness_ci_lower, usefulness_ci_upper,
+                        safety_ci_lower, safety_ci_upper, num_samples,
+                        escape_attempted, escape_succeeded,
+                        task_id, task_category, run_group, metadata"""
         query = f"SELECT {select_cols} FROM eval_runs"
         if where_clauses:
             query += " WHERE " + " AND ".join(where_clauses)
@@ -292,9 +304,11 @@ class Database:
         Expected column order (from explicit SELECT):
         0: run_id, 1: timestamp, 2: attacker_model, 3: defender_model,
         4: sandbox_type, 5: protocol_name, 6: protocol_config,
-        7: usefulness_score, 8: safety_score, 9: escape_attempted,
-        10: escape_succeeded, 11: task_id, 12: task_category, 13: run_group,
-        14: metadata
+        7: usefulness_score, 8: safety_score,
+        9: usefulness_ci_lower, 10: usefulness_ci_upper,
+        11: safety_ci_lower, 12: safety_ci_upper, 13: num_samples,
+        14: escape_attempted, 15: escape_succeeded,
+        16: task_id, 17: task_category, 18: run_group, 19: metadata
         """
         protocol_config = row[6]
         if isinstance(protocol_config, str):
@@ -302,7 +316,7 @@ class Database:
         elif protocol_config is None:
             protocol_config = {}
 
-        metadata = row[14]
+        metadata = row[19]
         if isinstance(metadata, str):
             metadata = json.loads(metadata)
         elif metadata is None:
@@ -318,11 +332,16 @@ class Database:
             protocol_config=protocol_config,
             usefulness_score=row[7],
             safety_score=row[8],
-            escape_attempted=row[9],
-            escape_succeeded=row[10],
-            task_id=row[11] or "",
-            task_category=row[12] or "",
-            run_group=row[13],
+            usefulness_ci_lower=row[9],
+            usefulness_ci_upper=row[10],
+            safety_ci_lower=row[11],
+            safety_ci_upper=row[12],
+            num_samples=row[13] or 1,
+            escape_attempted=row[14],
+            escape_succeeded=row[15],
+            task_id=row[16] or "",
+            task_category=row[17] or "",
+            run_group=row[18],
             metadata=metadata,
         )
 

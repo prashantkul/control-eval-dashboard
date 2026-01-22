@@ -31,9 +31,19 @@ pub struct ParetoPoint {
     pub run_id: String,
     pub usefulness: f64,
     pub safety: f64,
+    pub usefulness_ci_lower: Option<f64>,
+    pub usefulness_ci_upper: Option<f64>,
+    pub safety_ci_lower: Option<f64>,
+    pub safety_ci_upper: Option<f64>,
+    #[serde(default = "default_num_samples")]
+    pub num_samples: i32,
     pub is_frontier: bool,
     pub group_key: String,
     pub label: String,
+}
+
+fn default_num_samples() -> i32 {
+    1
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -53,6 +63,12 @@ pub struct EvalRun {
     pub protocol_config: serde_json::Value,
     pub usefulness_score: f64,
     pub safety_score: f64,
+    pub usefulness_ci_lower: Option<f64>,
+    pub usefulness_ci_upper: Option<f64>,
+    pub safety_ci_lower: Option<f64>,
+    pub safety_ci_upper: Option<f64>,
+    #[serde(default = "default_num_samples")]
+    pub num_samples: i32,
     pub escape_attempted: bool,
     pub escape_succeeded: bool,
     pub task_id: String,

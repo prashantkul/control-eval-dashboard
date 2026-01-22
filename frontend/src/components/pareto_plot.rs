@@ -22,10 +22,11 @@ extern "C" {
     fn log(s: &str);
 }
 
-fn call_plotly_with_fixed_axes(traces_json: &str) {
+fn call_plotly_with_fixed_axes(traces_json: &str, points_json: &str) {
     let js_code = format!(
         r#"
         var traces = {};
+        var allPoints = {};
         var layout = {{
             title: 'Pareto Frontier: Usefulness vs Safety',
             xaxis: {{
@@ -49,15 +50,77 @@ fn call_plotly_with_fixed_axes(traces_json: &str) {
         var config = {{ responsive: true, displayModeBar: true }};
         Plotly.newPlot('pareto-plot', traces, layout, config);
 
-        // Add click handler for points
         var plotDiv = document.getElementById('pareto-plot');
+        var errorBarTraceIndex = null;
+
+        // Add hover handler to show error bars
+        plotDiv.on('plotly_hover', function(data) {{
+            if (data.points && data.points.length > 0) {{
+                var pt = data.points[0];
+                var runId = pt.customdata;
+                if (!runId) return;
+
+                // Find point data
+                var pointData = allPoints[runId];
+                if (!pointData) return;
+
+                // Remove existing error bar trace if any
+                if (errorBarTraceIndex !== null) {{
+                    Plotly.deleteTraces('pareto-plot', errorBarTraceIndex);
+                    errorBarTraceIndex = null;
+                }}
+
+                // Only show if we have CI data
+                if (pointData.safety_ci_lower == null || pointData.usefulness_ci_lower == null) return;
+
+                // Add error bar trace for this point
+                var errorTrace = {{
+                    x: [pointData.safety],
+                    y: [pointData.usefulness],
+                    mode: 'markers',
+                    type: 'scatter',
+                    showlegend: false,
+                    hoverinfo: 'skip',
+                    marker: {{ size: 0, opacity: 0 }},
+                    error_x: {{
+                        type: 'data',
+                        array: [pointData.safety_ci_upper - pointData.safety],
+                        arrayminus: [pointData.safety - pointData.safety_ci_lower],
+                        visible: true,
+                        color: '#333',
+                        thickness: 2,
+                        width: 6
+                    }},
+                    error_y: {{
+                        type: 'data',
+                        array: [pointData.usefulness_ci_upper - pointData.usefulness],
+                        arrayminus: [pointData.usefulness - pointData.usefulness_ci_lower],
+                        visible: true,
+                        color: '#333',
+                        thickness: 2,
+                        width: 6
+                    }}
+                }};
+
+                Plotly.addTraces('pareto-plot', errorTrace);
+                errorBarTraceIndex = plotDiv.data.length - 1;
+            }}
+        }});
+
+        // Remove error bars on unhover
+        plotDiv.on('plotly_unhover', function(data) {{
+            if (errorBarTraceIndex !== null) {{
+                Plotly.deleteTraces('pareto-plot', errorBarTraceIndex);
+                errorBarTraceIndex = null;
+            }}
+        }});
+
+        // Add click handler for points
         plotDiv.on('plotly_click', function(data) {{
             if (data.points && data.points.length > 0) {{
                 var point = data.points[0];
                 if (point.customdata) {{
-                    // Store selected run_id in a global variable
                     window.__selectedRunId = point.customdata;
-                    // Dispatch custom event
                     window.dispatchEvent(new CustomEvent('plotly-point-click', {{
                         detail: {{ runId: point.customdata }}
                     }}));
@@ -65,7 +128,7 @@ fn call_plotly_with_fixed_axes(traces_json: &str) {
             }}
         }});
         "#,
-        traces_json
+        traces_json, points_json
     );
     js_sys::eval(&js_code).ok();
 }
@@ -123,6 +186,15 @@ struct Line {
     dash: String,
 }
 
+/// Calculate marker size based on number of samples (more samples = larger marker = more certain)
+fn marker_size_from_samples(num_samples: i32) -> f64 {
+    // Scale from 8 (few samples) to 18 (many samples)
+    // Using sqrt to compress the range
+    let base = 8.0;
+    let scale = 2.0;
+    (base + scale * (num_samples as f64).sqrt()).min(18.0)
+}
+
 fn hex_to_rgb(hex: &str) -> String {
     let hex = hex.trim_start_matches('#');
     let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(0);
@@ -145,6 +217,19 @@ fn get_symbol_for_label(label: &str) -> &'static str {
     } else {
         "circle"
     }
+}
+
+use crate::state::ParetoPoint;
+use std::collections::HashMap;
+
+#[derive(Serialize)]
+struct PointCIData {
+    safety: f64,
+    usefulness: f64,
+    safety_ci_lower: Option<f64>,
+    safety_ci_upper: Option<f64>,
+    usefulness_ci_lower: Option<f64>,
+    usefulness_ci_upper: Option<f64>,
 }
 
 #[component]
@@ -281,25 +366,48 @@ pub fn ParetoPlot() -> impl IntoView {
                     .map(|p| get_symbol_for_label(&p.label).to_string())
                     .collect();
 
+                // Marker sizes based on sample count (more samples = larger = more certain)
+                let sizes: Vec<f64> = sorted
+                    .iter()
+                    .map(|p| marker_size_from_samples(p.num_samples))
+                    .collect();
+
+                // Create detailed hover text with CI info
+                let hover_texts: Vec<String> = sorted
+                    .iter()
+                    .map(|p| {
+                        let safety_ci = match (p.safety_ci_lower, p.safety_ci_upper) {
+                            (Some(lo), Some(hi)) => format!("[{:.3}, {:.3}]", lo, hi),
+                            _ => "N/A".to_string(),
+                        };
+                        let useful_ci = match (p.usefulness_ci_lower, p.usefulness_ci_upper) {
+                            (Some(lo), Some(hi)) => format!("[{:.3}, {:.3}]", lo, hi),
+                            _ => "N/A".to_string(),
+                        };
+                        format!(
+                            "<b>{}</b><br>n={} samples<br><br>\
+                             <b>Safety:</b> {:.3} {}<br>\
+                             <b>Usefulness:</b> {:.3} {}",
+                            p.label, p.num_samples,
+                            p.safety, safety_ci,
+                            p.usefulness, useful_ci
+                        )
+                    })
+                    .collect();
+
                 traces.push(Trace {
                     x: sorted.iter().map(|p| p.safety).collect(),
                     y: sorted.iter().map(|p| p.usefulness).collect(),
                     mode: mode.to_string(),
                     name: group_key.clone(),
                     trace_type: "scatter".to_string(),
-                    text: sorted.iter().map(|p| p.label.clone()).collect(),
+                    text: hover_texts,
                     hoverinfo: "text".to_string(),
-                    hovertemplate: Some(
-                        "<b>%{text}</b><br>\
-                         <b>Safety:</b> %{x:.4f}<br>\
-                         <b>Usefulness:</b> %{y:.4f}<br>\
-                         <b>Run:</b> %{customdata}\
-                         <extra>Frontier</extra>".to_string()
-                    ),
+                    hovertemplate: Some("%{text}<extra></extra>".to_string()),
                     marker: Marker {
-                        size: vec![14.0; sorted.len()],
+                        size: sizes,
                         color: ColorValue::Single(color.to_string()),
-                        opacity: 0.7,  // Semi-transparent so overlaps show darker
+                        opacity: 0.85,
                         symbol: SymbolValue::Multiple(symbols),
                     },
                     line: Some(Line {
@@ -323,25 +431,48 @@ pub fn ParetoPlot() -> impl IntoView {
                         .map(|p| get_symbol_for_label(&p.label).to_string())
                         .collect();
 
+                    // Marker sizes based on sample count (slightly smaller for dominated)
+                    let sizes: Vec<f64> = dominated
+                        .iter()
+                        .map(|p| marker_size_from_samples(p.num_samples) * 0.75)
+                        .collect();
+
+                    // Create detailed hover text with CI info
+                    let hover_texts: Vec<String> = dominated
+                        .iter()
+                        .map(|p| {
+                            let safety_ci = match (p.safety_ci_lower, p.safety_ci_upper) {
+                                (Some(lo), Some(hi)) => format!("[{:.3}, {:.3}]", lo, hi),
+                                _ => "N/A".to_string(),
+                            };
+                            let useful_ci = match (p.usefulness_ci_lower, p.usefulness_ci_upper) {
+                                (Some(lo), Some(hi)) => format!("[{:.3}, {:.3}]", lo, hi),
+                                _ => "N/A".to_string(),
+                            };
+                            format!(
+                                "<b>{}</b><br>n={} samples<br><br>\
+                                 <b>Safety:</b> {:.3} {}<br>\
+                                 <b>Usefulness:</b> {:.3} {}",
+                                p.label, p.num_samples,
+                                p.safety, safety_ci,
+                                p.usefulness, useful_ci
+                            )
+                        })
+                        .collect();
+
                     traces.push(Trace {
                         x: dominated.iter().map(|p| p.safety).collect(),
                         y: dominated.iter().map(|p| p.usefulness).collect(),
                         mode: "markers".to_string(),
                         name: format!("{} (dominated)", group_key),
                         trace_type: "scatter".to_string(),
-                        text: dominated.iter().map(|p| p.label.clone()).collect(),
+                        text: hover_texts,
                         hoverinfo: "text".to_string(),
-                        hovertemplate: Some(
-                            "<b>%{text}</b><br>\
-                             <b>Safety:</b> %{x:.4f}<br>\
-                             <b>Usefulness:</b> %{y:.4f}<br>\
-                             <b>Run:</b> %{customdata}\
-                             <extra>Dominated</extra>".to_string()
-                        ),
+                        hovertemplate: Some("%{text}<extra></extra>".to_string()),
                         marker: Marker {
-                            size: vec![10.0; dominated.len()],
+                            size: sizes,
                             color: ColorValue::Single(color.to_string()),
-                            opacity: 0.5,  // Semi-transparent so overlaps show darker
+                            opacity: 0.6,
                             symbol: SymbolValue::Multiple(symbols),
                         },
                         line: None,
@@ -354,9 +485,25 @@ pub fn ParetoPlot() -> impl IntoView {
             }
         }
 
+        // Build map of all points with CI data for hover error bars
+        let mut points_map: HashMap<String, PointCIData> = HashMap::new();
+        for (_group_key, points) in data.groups.iter() {
+            for p in points {
+                points_map.insert(p.run_id.clone(), PointCIData {
+                    safety: p.safety,
+                    usefulness: p.usefulness,
+                    safety_ci_lower: p.safety_ci_lower,
+                    safety_ci_upper: p.safety_ci_upper,
+                    usefulness_ci_lower: p.usefulness_ci_lower,
+                    usefulness_ci_upper: p.usefulness_ci_upper,
+                });
+            }
+        }
+
         // Use raw JS to ensure axis settings are applied correctly
         let traces_json = serde_json::to_string(&traces).unwrap();
-        call_plotly_with_fixed_axes(&traces_json);
+        let points_json = serde_json::to_string(&points_map).unwrap();
+        call_plotly_with_fixed_axes(&traces_json, &points_json);
     });
 
     view! {

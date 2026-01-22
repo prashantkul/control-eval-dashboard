@@ -13,6 +13,11 @@ class EvalRun(BaseModel):
     protocol_config: dict = Field(default_factory=dict)
     usefulness_score: float = Field(ge=0.0, le=1.0)
     safety_score: float = Field(ge=0.0, le=1.0)
+    usefulness_ci_lower: Optional[float] = None
+    usefulness_ci_upper: Optional[float] = None
+    safety_ci_lower: Optional[float] = None
+    safety_ci_upper: Optional[float] = None
+    num_samples: int = 1
     escape_attempted: bool
     escape_succeeded: bool
     task_id: str = ""
@@ -25,6 +30,11 @@ class ParetoPoint(BaseModel):
     run_id: str
     usefulness: float
     safety: float
+    usefulness_ci_lower: Optional[float] = None
+    usefulness_ci_upper: Optional[float] = None
+    safety_ci_lower: Optional[float] = None
+    safety_ci_upper: Optional[float] = None
+    num_samples: int = 1
     is_frontier: bool
     group_key: str
     label: str
